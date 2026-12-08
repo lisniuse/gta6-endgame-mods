@@ -1,0 +1,3 @@
+[workspace]
+members = ["buckme-capacity", "adrenaline-shop"]
+resolver = "2"
