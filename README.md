@@ -1,24 +1,26 @@
-# GTA6 后期玩法 MOD
+# GTA VI Endgame Mod
 
-面向 LARP 上 Xbox Series `1.0.2.1` 剧情模式的一个综合 MOD。安装 `gta6_endgame_mods.dll` 即可启用全部功能。
+A single DLL for GTA VI Story Mode on LARP with the Xbox Series `1.0.2.1` game build.
 
-- Premium 活期账户上限提升至 **1 亿美元**。
-- 僵立停随身上限提升至 **10 个**，肾上腺素提升至 **6 支**。
-- 使用对应商品清单的店员会在清单首位提供 **肾上腺素（$1,000／支）**。
+- Raises the BuckMe Premium checking account limit to **$100 million**.
+- Raises the carry limits to **10 Zombix bottles** and **6 adrenaline shots**.
+- Sets the default cash price of Zombix to **$1,000 per bottle**.
+- Adds **adrenaline for $5,000 per shot** as the first item at clerks using the supported stock list.
+- Multiplies the base price of all **nine standard firearm ammo packs by 100**, with the original round counts.
 
-## 构建与安装
+## Build and install
 
-1. 在 Windows x64 上安装 Rust 1.88 或更新版本，并使用 MSVC 工具链。
-2. 在仓库根目录运行 `cargo build --release --locked`。
-3. 将 `target/release/gta6_endgame_mods.dll` 复制到 LARP 的 `mods` 目录。升级时，将旧的 `buckme_capacity.dll` 和 `adrenaline_shop.dll` 移出该目录，避免重复加载。
-4. 用平时的方式启动 LARP 并进入剧情模式。更新 DLL 后重启游戏。
+1. Install Rust 1.88 or later on Windows x64 with the MSVC toolchain.
+2. Run `cargo build --release --locked` from the repository root.
+3. Copy `target/release/gta6_endgame_mods.dll` to LARP's `mods` directory. If upgrading from the standalone versions, move `buckme_capacity.dll` and `adrenaline_shop.dll` out of that directory first.
+4. Start LARP as usual and load Story Mode. Restart the game after replacing the DLL.
 
-运行 `cargo test --release --locked` 可以验证容量记录校验、商品顺序和单价。
+Run `cargo test --release --locked` to check capacity validation, shop order, medicine prices, and ammo prices and quantities.
 
-## 生效确认
+## Verify that the mod loaded
 
-查看 `mods/gta6_endgame_mods.log`。容量更新以 `[Capacity]` 开头，商店更新以 `[Shop]` 开头。商店加载成功时会记录 `adrenaline in slot 1, $1000 each`。
+Check `mods/gta6_endgame_mods.log` for the `[Capacity]`, `[Shop]`, and `[Ammo]` results.
 
-MOD 在游戏启动时校验当前构建并更新运行时数据。购买、扣款和库存保存沿用原生流程。兼容性检查针对 `larp-image-b99f876b74d4a77f.dll`。
+The mod checks for `larp-image-b99f876b74d4a77f.dll` and updates game data in memory during startup. Purchases, cash deductions, and inventory saves use the game's built-in systems.
 
-仓库提供源码和测试。运行需要自行准备对应版本的游戏和 LARP。
+This repository contains the mod source and tests. You need a compatible copy of the game and LARP to run it.

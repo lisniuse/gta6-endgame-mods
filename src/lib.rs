@@ -137,7 +137,18 @@ fn run(log: &mut impl Write) {
                 );
                 shop_done = true;
             } else if base != 0 {
-                shop_done = report(log, "Shop", shop::apply(base));
+                shop_done = match shop::apply(base) {
+                    Ok(None) => false,
+                    Ok(Some(costs)) => {
+                        let _ = writeln!(
+                            log,
+                            "[Shop] Installed: Zombix $1000 each; adrenaline in slot 1, $5000 each"
+                        );
+                        report(log, "Ammo", shop::apply_ammo(costs));
+                        true
+                    }
+                    Err(error) => report(log, "Shop", Err::<Option<&str>, _>(error)),
+                };
             }
             next_shop_check = now + Duration::from_secs(1);
         }

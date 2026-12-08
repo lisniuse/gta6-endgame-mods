@@ -19,7 +19,18 @@ const GROUP: u32 = 0x324D1FFB;
 const ITEM_KIND: u32 = 0xD3B360C4;
 const CASH: u32 = 0x7C407083;
 const SHOP_COST: u32 = 0xC96FEC6B;
-const PRICE: u32 = 1000;
+const PRICE_CHANGES: [(u32, u32, u32); 2] = [(ZOMBIX, 15, 1000), (ADRENALINE, 8, 5000)];
+const AMMO_PACKS: [(u32, u32, u32); 9] = [
+    (0x743D4F54, 50, 24),   // Pistol
+    (0x64356159, 50, 32),   // Revolver
+    (0x6C7D23B8, 50, 28),   // SMG
+    (0x90083D3B, 10, 15),   // Shotgun
+    (0x0D05319F, 30, 22),   // Assault rifle
+    (0x7BCB8955, 30, 36),   // Tactical rifle
+    (0x0FBFDA6F, 50, 20),   // Small game rifle
+    (0x4C98087B, 20, 45),   // Sniper rifle
+    (0x6AA1343F, 100, 260), // Machine gun
+];
 const STOCK: [u32; 6] = [
     ZOMBIX, 0xDBECA8C0, 0x2C9435B6, 0x3C9C3511, 0xA1DE5A95, 0x98C9086D,
 ];
@@ -50,29 +61,82 @@ fn locate_resource(costs: usize, catalog: usize) -> Option<usize> {
     None
 }
 
-fn price_address(registry: usize) -> io::Result<usize> {
+fn price_address(registry: usize, item: u32, pack_size: u32, original: u32) -> io::Result<usize> {
     let items = read::<Array>(registry + 0x30)?;
     let (mut start, mut end) = (0, usize::from(items.count));
     while start < end {
         let middle = (start + end) / 2;
         let row = items.data + middle * 40;
-        match read::<u32>(row)?.cmp(&ADRENALINE) {
+        match read::<u32>(row)?.cmp(&item) {
             std::cmp::Ordering::Less => start = middle + 1,
             std::cmp::Ordering::Greater => end = middle,
             std::cmp::Ordering::Equal => {
                 let methods = read::<Array>(row + 24)?;
-                if methods.count != 1 || read::<[u32; 2]>(methods.data)? != [SHOP_COST, 1] {
-                    break;
+                let mut price = None;
+                for index in 0..usize::from(methods.count) {
+                    let method = methods.data + index * 48;
+                    let [kind, units] = read::<[u32; 2]>(method)?;
+                    if kind != SHOP_COST {
+                        continue;
+                    }
+                    let currency = read::<Array>(method + 16)?;
+                    if price.is_some()
+                        || units != pack_size
+                        || currency.count != 1
+                        || read::<[u32; 2]>(currency.data)? != [CASH, original]
+                    {
+                        return Err(io::Error::other(format!(
+                            "unexpected shop price for item {item:08x}"
+                        )));
+                    }
+                    price = Some(currency.data + 4);
                 }
-                let currency = read::<Array>(methods.data + 16)?;
-                if currency.count == 1 && read::<[u32; 2]>(currency.data)? == [CASH, 8] {
-                    return Ok(currency.data + 4);
+                if let Some(address) = price {
+                    return Ok(address);
                 }
                 break;
             }
         }
     }
-    Err(io::Error::other("unexpected adrenaline price record"))
+    Err(io::Error::other(format!(
+        "missing shop price for item {item:08x}"
+    )))
+}
+
+fn write_prices(prices: &[(usize, u32, u32)]) -> io::Result<()> {
+    for &(price, _, target) in prices {
+        write(price, &target)?;
+        if read::<u32>(price)? != target {
+            return Err(io::Error::other("shop price update failed verification"));
+        }
+    }
+    Ok(())
+}
+
+fn restore_prices(prices: &[(usize, u32, u32)]) -> io::Result<()> {
+    let mut result = Ok(());
+    for &(price, original, _) in prices {
+        if let Err(error) = write(price, &original) {
+            result = Err(error);
+        }
+    }
+    result
+}
+
+fn install_ammo_prices(costs: usize) -> io::Result<()> {
+    let mut prices = [(0, 0, 0); AMMO_PACKS.len()];
+    for ((item, pack_size, original), price) in AMMO_PACKS.into_iter().zip(&mut prices) {
+        *price = (
+            price_address(costs, item, pack_size, original)?,
+            original,
+            original * 100,
+        );
+    }
+    if let Err(error) = write_prices(&prices) {
+        restore_prices(&prices)?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn install(resource: usize, costs: usize) -> io::Result<()> {
@@ -115,7 +179,10 @@ fn install(resource: usize, costs: usize) -> io::Result<()> {
     {
         return Err(io::Error::other("unexpected vendor stock"));
     }
-    let price = price_address(costs)?;
+    let mut prices = [(0, 0, 0); PRICE_CHANGES.len()];
+    for ((item, original, target), price) in PRICE_CHANGES.into_iter().zip(&mut prices) {
+        *price = (price_address(costs, item, 1, original)?, original, target);
+    }
     let mut new_stock = Box::new([[0; 6]; 7]);
     new_stock[0] = [ADRENALINE, ITEM_KIND, 0, 0, 0, 0];
     new_stock[1..].copy_from_slice(&stock_rows);
@@ -139,12 +206,11 @@ fn install(resource: usize, costs: usize) -> io::Result<()> {
         padding: 0,
     };
     let result = (|| {
-        write(price, &PRICE)?;
+        write_prices(&prices)?;
         write(reverse_header, &new_reverse)?;
         write(stock_header, &new_stock)?;
         if read::<Array>(stock_header)? != new_stock
             || read::<Array>(reverse_header)? != new_reverse
-            || read::<u32>(price)? != PRICE
         {
             return Err(io::Error::other("vendor changes failed verification"));
         }
@@ -153,12 +219,12 @@ fn install(resource: usize, costs: usize) -> io::Result<()> {
     if result.is_err() {
         write(stock_header, &stock)?;
         write(reverse_header, &reverse)?;
-        write(price, &8u32)?;
+        restore_prices(&prices)?;
     }
     result
 }
 
-pub(super) fn apply(base: usize) -> io::Result<Option<&'static str>> {
+pub(super) fn apply(base: usize) -> io::Result<Option<usize>> {
     if read::<[u8; 24]>(base + COST_LOOKUP_RVA)? != COST_SIGNATURE {
         return Err(io::Error::other("unsupported title signature"));
     }
@@ -171,7 +237,12 @@ pub(super) fn apply(base: usize) -> io::Result<Option<&'static str>> {
         return Ok(None);
     };
     install(resource, costs)?;
+    Ok(Some(costs))
+}
+
+pub(super) fn apply_ammo(costs: usize) -> io::Result<Option<&'static str>> {
+    install_ammo_prices(costs)?;
     Ok(Some(
-        "Installed: adrenaline in slot 1, $1000 each (6 -> 7 stock entries)",
+        "Installed: 9 firearm ammunition packs at 100x base shop prices",
     ))
 }
