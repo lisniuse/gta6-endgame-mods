@@ -6,7 +6,22 @@ A single DLL for GTA VI Story Mode on LARP with the Xbox Series `1.0.2.1` game b
 - Raises the carry limits to **10 Zombix bottles** and **6 adrenaline shots**.
 - Sets the default cash price of Zombix to **$1,000 per bottle**.
 - Adds **adrenaline for $5,000 per shot** as the first item at clerks using the supported stock list.
-- Multiplies the base price of all **nine standard firearm ammo packs by 100**, with the original round counts.
+
+## Firearm ammo prices
+
+The nine standard firearm ammo packs cost **100 times their original base price**. Pack sizes stay the same, and in-game discounts may affect the checkout price.
+
+| Ammo pack | Rounds | Original base price | Modded base price |
+| :--- | ---: | ---: | ---: |
+| Pistol | 50 | $24 | $2,400 |
+| Revolver | 50 | $32 | $3,200 |
+| SMG | 50 | $28 | $2,800 |
+| Shotgun | 10 | $15 | $1,500 |
+| Assault rifle | 30 | $22 | $2,200 |
+| Tactical rifle | 30 | $36 | $3,600 |
+| Small game rifle | 50 | $20 | $2,000 |
+| Sniper rifle | 20 | $45 | $4,500 |
+| Machine gun | 100 | $260 | $26,000 |
 
 ## Build and install
 
@@ -19,7 +34,7 @@ Run `cargo test --release --locked` to check capacity validation, shop order, me
 
 ## Verify that the mod loaded
 
-Check `mods/gta6_endgame_mods.log` for the `[Capacity]`, `[Shop]`, and `[Ammo]` results.
+After loading Story Mode, check `mods/gta6_endgame_mods.log` for the `[Capacity]`, `[Shop]`, and `[Ammo]` results. If all nine ammo prices were applied, the log includes `[Ammo] Installed: 9 firearm ammunition packs at 100x base shop prices`.
 
 The mod checks for `larp-image-b99f876b74d4a77f.dll` and updates game data in memory during startup. Purchases, cash deductions, and inventory saves use the game's built-in systems.
 
