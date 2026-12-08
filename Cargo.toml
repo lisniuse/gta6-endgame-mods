@@ -1,3 +1,9 @@
-[workspace]
-members = ["buckme-capacity", "adrenaline-shop"]
-resolver = "2"
+[package]
+name = "gta6-endgame-mods"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]

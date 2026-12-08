@@ -3,9 +3,5 @@
 version = 4
 
 [[package]]
-name = "adrenaline-shop"
-version = "0.1.0"
-
-[[package]]
-name = "buckme-capacity"
+name = "gta6-endgame-mods"
 version = "0.1.0"

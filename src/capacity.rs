@@ -1,15 +1,7 @@
-#![cfg(all(windows, target_arch = "x86_64"))]
-
-use std::ffi::c_void;
 use std::io;
-use std::path::PathBuf;
-use std::ptr;
-use std::thread;
-use std::time::{Duration, Instant};
 
-type Handle = *mut c_void;
-const TITLE_IMAGE: &str = "larp-image-b99f876b74d4a77f.dll";
-const CATALOG_POINTER_RVA: usize = 0x0ABB75A0;
+use crate::{read, read_bytes, write, ADRENALINE, CATALOG_POINTER_RVA, ZOMBIX};
+
 const CURRENCY_ITEM: u32 = 0x7C407083;
 const PREMIUM_SLOT: u32 = 0x33AFF5CF;
 const OTHER_CHECKING_CAPACITY: u64 = 500_000;
@@ -17,10 +9,8 @@ const ORIGINAL_PREMIUM_CAPACITY: u64 = 1_500_000;
 const TARGET_CHECKING_CAPACITY: u64 = 100_000_000;
 const TARGET_PREMIUM_CAPACITY: u64 = TARGET_CHECKING_CAPACITY - OTHER_CHECKING_CAPACITY;
 const POCKET_SLOT: u32 = 0xDFB35A06;
-const CONSUMABLES: [(u32, &str, u64, u64); 2] = [
-    (0x2D06662E, "Zombix", 5, 10),
-    (0x11B52F05, "Adrenaline", 3, 6),
-];
+const CONSUMABLES: [(u32, &str, u64, u64); 2] =
+    [(ZOMBIX, "Zombix", 5, 10), (ADRENALINE, "Adrenaline", 3, 6)];
 
 const ORIGINAL_SLOTS: [(u32, u64); 4] = [
     (0x006854CF, 15_000),
@@ -40,74 +30,14 @@ const SIGNATURES: [(usize, &[u8]); 2] = [
     ),
 ];
 
-#[link(name = "kernel32")]
-extern "system" {
-    fn CloseHandle(handle: Handle) -> i32;
-    fn CreateThread(
-        attributes: Handle,
-        stack_size: usize,
-        start: extern "system" fn(Handle) -> u32,
-        argument: Handle,
-        flags: u32,
-        id: *mut u32,
-    ) -> Handle;
-    fn DisableThreadLibraryCalls(module: Handle) -> i32;
-    fn GetCurrentProcess() -> Handle;
-    fn GetModuleFileNameW(module: Handle, path: *mut u16, length: u32) -> u32;
-    fn GetModuleHandleW(name: *const u16) -> Handle;
-    fn ReadProcessMemory(
-        process: Handle,
-        address: *const c_void,
-        buffer: Handle,
-        size: usize,
-        read: *mut usize,
-    ) -> i32;
-    fn WriteProcessMemory(
-        process: Handle,
-        address: Handle,
-        buffer: *const c_void,
-        size: usize,
-        written: *mut usize,
-    ) -> i32;
-}
-
-fn read(address: usize, bytes: &mut [u8]) -> io::Result<()> {
-    // Read through Windows so a not-yet-mapped catalog reports an error.
-    let success = unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            address as _,
-            bytes.as_mut_ptr().cast(),
-            bytes.len(),
-            ptr::null_mut(),
-        )
-    };
-    if success == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-fn word(address: usize) -> io::Result<usize> {
-    let mut bytes = [0; 8];
-    read(address, &mut bytes)?;
-    Ok(usize::from_le_bytes(bytes))
-}
-
-fn half(address: usize) -> io::Result<usize> {
-    let mut bytes = [0; 2];
-    read(address, &mut bytes)?;
-    Ok(usize::from(u16::from_le_bytes(bytes)))
-}
-
 fn catalog_items(catalog: usize) -> io::Result<Vec<u8>> {
-    let items = word(catalog + 0x58)?;
-    let count = half(catalog + 0x60)?;
+    let items = read::<usize>(catalog + 0x58)?;
+    let count = usize::from(read::<u16>(catalog + 0x60)?);
     if items == 0 || count == 0 {
         return Err(io::Error::from(io::ErrorKind::WouldBlock));
     }
     let mut entries = vec![0; count * 0x68];
-    read(items, &mut entries)?;
+    read_bytes(items, &mut entries)?;
     Ok(entries)
 }
 
@@ -178,17 +108,17 @@ fn premium_row(bytes: &[u8]) -> io::Result<(usize, u64)> {
     ))
 }
 
-fn apply(base: usize) -> io::Result<Option<String>> {
+pub(super) fn apply(base: usize) -> io::Result<Option<String>> {
     for (rva, expected) in SIGNATURES {
         let mut observed = vec![0; expected.len()];
-        read(base + rva, &mut observed)?;
+        read_bytes(base + rva, &mut observed)?;
         if observed != expected {
             return Err(io::Error::other(format!(
                 "unexpected title code at RVA {rva:#x}"
             )));
         }
     }
-    let catalog = word(base + CATALOG_POINTER_RVA)?;
+    let catalog = read::<usize>(base + CATALOG_POINTER_RVA)?;
     if catalog == 0 {
         return Ok(None);
     }
@@ -199,17 +129,17 @@ fn apply(base: usize) -> io::Result<Option<String>> {
     };
     let rows = item_slots(&entries, CURRENCY_ITEM, 24)?;
     let mut slots = [0; 24 * 16];
-    read(rows, &mut slots)?;
+    read_bytes(rows, &mut slots)?;
     let (offset, capacity) = premium_row(&slots)?;
     let mut consumable_updates = Vec::with_capacity(CONSUMABLES.len());
     for (item, name, original, target) in CONSUMABLES {
         let rows = item_slots(&entries, item, 3)?;
         let mut slots = [0; 3 * 16];
-        read(rows, &mut slots)?;
+        read_bytes(rows, &mut slots)?;
         let (offset, original) = pocket_row(&slots, original, target)?;
         consumable_updates.push((name, rows + offset, original, target));
     }
-    if word(base + CATALOG_POINTER_RVA)? != catalog {
+    if read::<usize>(base + CATALOG_POINTER_RVA)? != catalog {
         return Ok(None);
     }
     let mut report = if capacity == TARGET_PREMIUM_CAPACITY {
@@ -231,87 +161,17 @@ fn apply(base: usize) -> io::Result<Option<String>> {
 }
 
 fn write_capacity(address: usize, original: u64, target: u64) -> io::Result<()> {
-    if word(address)? as u64 != original {
+    if read::<u64>(address)? != original {
         return Err(io::Error::other("capacity changed before the write"));
     }
     if original == target {
         return Ok(());
     }
-    let replacement = target.to_le_bytes();
-    let mut written = 0;
-    let success = unsafe {
-        WriteProcessMemory(
-            GetCurrentProcess(),
-            address as _,
-            replacement.as_ptr().cast(),
-            replacement.len(),
-            &mut written,
-        )
-    };
-    if success == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if written != replacement.len() || word(address)? as u64 != target {
+    write(address, &target)?;
+    if read::<u64>(address)? != target {
         return Err(io::Error::other("capacity write did not verify"));
     }
     Ok(())
-}
-
-fn run() -> io::Result<String> {
-    let module: Vec<u16> = TITLE_IMAGE.encode_utf16().chain([0]).collect();
-    let deadline = Instant::now() + Duration::from_secs(600);
-    while Instant::now() < deadline {
-        let base = unsafe { GetModuleHandleW(module.as_ptr()) } as usize;
-        if base != 0 {
-            if let Some(output) = apply(base)? {
-                return Ok(output);
-            }
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
-    Err(io::Error::new(
-        io::ErrorKind::TimedOut,
-        "supported title or story catalog did not load",
-    ))
-}
-
-fn log_path(module: Handle) -> Option<PathBuf> {
-    let mut path = vec![0; 32768];
-    let length =
-        unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) } as usize;
-    if length == 0 || length >= path.len() {
-        return None;
-    }
-    use std::os::windows::ffi::OsStringExt;
-    let mut path = PathBuf::from(std::ffi::OsString::from_wide(&path[..length]));
-    path.set_extension("log");
-    Some(path)
-}
-
-extern "system" fn worker(module: Handle) -> u32 {
-    let report = match run() {
-        Ok(message) => format!("{message}\n"),
-        Err(error) => format!("BuckMe Capacity: {error}\n"),
-    };
-    if let Some(path) = log_path(module) {
-        let _ = std::fs::write(path, report);
-    }
-    0
-}
-
-#[no_mangle]
-extern "system" fn DllMain(module: Handle, reason: u32, _reserved: Handle) -> i32 {
-    if reason == 1 {
-        unsafe {
-            DisableThreadLibraryCalls(module);
-            let handle = CreateThread(ptr::null_mut(), 0, worker, module, 0, ptr::null_mut());
-            if handle.is_null() {
-                return 0;
-            }
-            CloseHandle(handle);
-        }
-    }
-    1
 }
 
 #[cfg(test)]

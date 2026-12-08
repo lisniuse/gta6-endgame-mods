@@ -1,20 +1,10 @@
-#![cfg(all(windows, target_arch = "x86_64"))]
+use std::io;
 
-use std::ffi::c_void;
-use std::fs::File;
-use std::io::{self, Write};
-use std::mem::{size_of, MaybeUninit};
-use std::path::PathBuf;
-use std::ptr;
-use std::thread;
-use std::time::{Duration, Instant};
+use crate::{read, write, ADRENALINE, CATALOG_POINTER_RVA, ZOMBIX};
 
 #[cfg(test)]
 mod tests;
 
-type Handle = *mut c_void;
-const TITLE: &str = "larp-image-b99f876b74d4a77f.dll";
-const CATALOG_RVA: usize = 0xABB75A0;
 const COST_RVA: usize = 0xABB9AA8;
 const COST_LOOKUP_RVA: usize = 0x01906B90;
 const COST_SIGNATURE: [u8; 24] = *b"\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53\x48\x81\xec\xc8\x00\x00\x00\x44\x89\x4c\x24\x50";
@@ -27,12 +17,11 @@ const REVERSE_GROUP_OFFSET: usize = 0x7CC90;
 const REVERSE_ITEMS_OFFSET: usize = 0x62F10;
 const GROUP: u32 = 0x324D1FFB;
 const ITEM_KIND: u32 = 0xD3B360C4;
-const ADRENALINE: u32 = 0x11B52F05;
 const CASH: u32 = 0x7C407083;
 const SHOP_COST: u32 = 0xC96FEC6B;
 const PRICE: u32 = 1000;
 const STOCK: [u32; 6] = [
-    0x2D06662E, 0xDBECA8C0, 0x2C9435B6, 0x3C9C3511, 0xA1DE5A95, 0x98C9086D,
+    ZOMBIX, 0xDBECA8C0, 0x2C9435B6, 0x3C9C3511, 0xA1DE5A95, 0x98C9086D,
 ];
 
 #[repr(C)]
@@ -42,73 +31,6 @@ struct Array {
     count: u16,
     capacity: u16,
     padding: u32,
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn CloseHandle(handle: Handle) -> i32;
-    fn CreateThread(
-        attributes: Handle,
-        stack_size: usize,
-        start: extern "system" fn(Handle) -> u32,
-        argument: Handle,
-        flags: u32,
-        id: *mut u32,
-    ) -> Handle;
-    fn GetCurrentProcess() -> Handle;
-    fn GetModuleHandleW(name: *const u16) -> Handle;
-    fn GetModuleFileNameW(module: Handle, path: *mut u16, length: u32) -> u32;
-    fn ReadProcessMemory(
-        process: Handle,
-        address: usize,
-        buffer: Handle,
-        size: usize,
-        transferred: *mut usize,
-    ) -> i32;
-    fn WriteProcessMemory(
-        process: Handle,
-        address: usize,
-        buffer: *const c_void,
-        size: usize,
-        transferred: *mut usize,
-    ) -> i32;
-}
-
-fn read<T: Copy>(address: usize) -> io::Result<T> {
-    let mut value = MaybeUninit::<T>::uninit();
-    let ok = unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            address,
-            value.as_mut_ptr().cast(),
-            size_of::<T>(),
-            ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { value.assume_init() })
-}
-
-fn write<T>(address: usize, value: &T) -> io::Result<()> {
-    let mut transferred = 0;
-    let ok = unsafe {
-        WriteProcessMemory(
-            GetCurrentProcess(),
-            address,
-            ptr::from_ref(value).cast(),
-            size_of::<T>(),
-            &mut transferred,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if transferred != size_of::<T>() {
-        return Err(io::Error::other("short write"));
-    }
-    Ok(())
 }
 
 fn locate_resource(costs: usize, catalog: usize) -> Option<usize> {
@@ -236,64 +158,20 @@ fn install(resource: usize, costs: usize) -> io::Result<()> {
     result
 }
 
-fn run(log: &mut File) -> io::Result<()> {
-    let name: Vec<u16> = TITLE.encode_utf16().chain([0]).collect();
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(900) {
-        let title = unsafe { GetModuleHandleW(name.as_ptr()) } as usize;
-        if title != 0 {
-            if read::<[u8; 24]>(title + COST_LOOKUP_RVA)? != COST_SIGNATURE {
-                return Err(io::Error::other("unsupported title signature"));
-            }
-            let costs = read::<usize>(title + COST_RVA)?;
-            let catalog = read::<usize>(title + CATALOG_RVA)?;
-            if costs != 0 && catalog != 0 {
-                if let Some(resource) = locate_resource(costs, catalog) {
-                    install(resource, costs)?;
-                    return writeln!(
-                        log,
-                        "Installed: adrenaline in slot 1, $1000 each (6 -> 7 stock entries)"
-                    );
-                }
-            }
-        }
-        thread::sleep(Duration::from_secs(1));
+pub(super) fn apply(base: usize) -> io::Result<Option<&'static str>> {
+    if read::<[u8; 24]>(base + COST_LOOKUP_RVA)? != COST_SIGNATURE {
+        return Err(io::Error::other("unsupported title signature"));
     }
-    Err(io::Error::other(
-        "story vendor resource did not load within 15 minutes",
+    let costs = read::<usize>(base + COST_RVA)?;
+    let catalog = read::<usize>(base + CATALOG_POINTER_RVA)?;
+    if costs == 0 || catalog == 0 {
+        return Ok(None);
+    }
+    let Some(resource) = locate_resource(costs, catalog) else {
+        return Ok(None);
+    };
+    install(resource, costs)?;
+    Ok(Some(
+        "Installed: adrenaline in slot 1, $1000 each (6 -> 7 stock entries)",
     ))
-}
-
-fn module_path(module: Handle) -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    let mut path = [0u16; 32768];
-    let length =
-        unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) } as usize;
-    (length > 0 && length < path.len())
-        .then(|| PathBuf::from(std::ffi::OsString::from_wide(&path[..length])))
-}
-
-extern "system" fn worker(module: Handle) -> u32 {
-    if let Some(path) = module_path(module) {
-        if let Ok(mut log) = File::create(path.with_extension("log")) {
-            let _ = writeln!(log, "Waiting for the story vendor resource");
-            if let Err(error) = run(&mut log) {
-                let _ = writeln!(log, "Installation failed: {error}");
-            }
-        }
-    }
-    0
-}
-
-#[no_mangle]
-extern "system" fn DllMain(module: Handle, reason: u32, _: Handle) -> i32 {
-    if reason == 1 {
-        let handle =
-            unsafe { CreateThread(ptr::null_mut(), 0, worker, module, 0, ptr::null_mut()) };
-        if handle.is_null() {
-            return 0;
-        }
-        unsafe { CloseHandle(handle) };
-    }
-    1
 }
